@@ -15,11 +15,21 @@ from govee_watch.protocol import (
     build_brightness_packet,
     build_color_packet,
     build_power_packet,
+    build_white_packet,
     parse_hex_color,
+    parse_white_temp,
 )
 from govee_watch.registry import DeviceRegistry, load_registry
 
 logger = logging.getLogger("govee_watch.controller")
+
+
+class BleWriteError(RuntimeError):
+    """Raised when a BLE write fails after exhausting retries."""
+
+    def __init__(self, message: str, *, attempts: int) -> None:
+        super().__init__(message)
+        self.attempts = attempts
 
 
 def resolve_target(
@@ -53,21 +63,23 @@ def resolve_address(target: str, *, registry: DeviceRegistry | None = None) -> s
     return address
 
 
-async def send_packets(
+async def send_packets_with_attempts(
     target: str,
     packets: list[bytes],
     *,
     char_uuid: str | None = None,
     timeout: float | None = None,
     use_response: bool = False,
+    drain_seconds: float | None = None,
     registry: DeviceRegistry | None = None,
     retries: int | None = None,
     backoff: float | None = None,
     client_factory: Callable[..., Any] = BleakClient,
-) -> list[bytes]:
+) -> tuple[list[bytes], int]:
     """Connect to a Govee BLE device and write packets with retry and backoff."""
     address, resolved_char, _ = resolve_target(target, registry=registry, char_override=char_uuid)
     connect_timeout = timeout if timeout is not None else settings.ble_connect_timeout
+    drain = drain_seconds if drain_seconds is not None else settings.ble_write_drain_seconds
     max_attempts = max(1, retries if retries is not None else settings.ble_retries)
     base_backoff = max(0.0, backoff if backoff is not None else settings.ble_retry_backoff)
 
@@ -81,6 +93,8 @@ async def send_packets(
                 step = "write"
                 for packet in packets:
                     await client.write_gatt_char(resolved_char, packet, response=use_response)
+                if not use_response and drain > 0:
+                    await asyncio.sleep(drain)
             log_event(
                 logger,
                 logging.INFO,
@@ -91,7 +105,7 @@ async def send_packets(
                 attempt=attempt,
                 packets=len(packets),
             )
-            return packets
+            return packets, attempt
         except (BleakError, TimeoutError, OSError, RuntimeError) as exc:
             last_error = exc
             log_event(
@@ -109,7 +123,34 @@ async def send_packets(
                 await asyncio.sleep(base_backoff * (2 ** (attempt - 1)))
 
     assert last_error is not None
-    raise last_error
+    raise BleWriteError(str(last_error), attempts=max_attempts) from last_error
+
+
+async def send_packets(
+    target: str,
+    packets: list[bytes],
+    *,
+    char_uuid: str | None = None,
+    timeout: float | None = None,
+    use_response: bool = False,
+    registry: DeviceRegistry | None = None,
+    retries: int | None = None,
+    backoff: float | None = None,
+    client_factory: Callable[..., Any] = BleakClient,
+) -> list[bytes]:
+    """Connect to a Govee BLE device and write packets with retry and backoff."""
+    written, _ = await send_packets_with_attempts(
+        target,
+        packets,
+        char_uuid=char_uuid,
+        timeout=timeout,
+        use_response=use_response,
+        registry=registry,
+        retries=retries,
+        backoff=backoff,
+        client_factory=client_factory,
+    )
+    return written
 
 
 async def set_power(
@@ -194,6 +235,33 @@ async def set_color(
     return packet
 
 
+async def set_white(
+    target: str,
+    temperature: str | int,
+    *,
+    char_uuid: str | None = None,
+    timeout: float | None = None,
+    use_response: bool = False,
+    registry: DeviceRegistry | None = None,
+    retries: int | None = None,
+    backoff: float | None = None,
+) -> bytes:
+    """Connect to a Govee BLE device and set white color temperature."""
+    _, _, profile = resolve_target(target, registry=registry, char_override=char_uuid)
+    packet = build_white_packet(temperature, profile=profile)
+    await send_packets(
+        target,
+        [packet],
+        char_uuid=char_uuid,
+        timeout=timeout,
+        use_response=use_response,
+        registry=registry,
+        retries=retries,
+        backoff=backoff,
+    )
+    return packet
+
+
 @dataclass
 class GoveeController:
     """BLE transport controller for registered Govee BLE bulbs."""
@@ -255,24 +323,38 @@ class GoveeController:
             backoff=self.backoff,
         )
 
+    async def set_white(self, target: str, temperature: str | int) -> bytes:
+        return await set_white(
+            target,
+            temperature,
+            char_uuid=self.write_char,
+            timeout=self.timeout,
+            registry=self.registry,
+            retries=self.retries,
+            backoff=self.backoff,
+        )
+
 
 async def _cli() -> None:
     configure_logging()
     parser = argparse.ArgumentParser(description="Control Govee BLE bulbs via govee-watch")
     parser.add_argument(
         "target",
-        help="Bulb name, model (if unique), or MAC address (for example, A4:C1:38:9D:BB:76)",
+        help="Bulb name, unique model, or MAC address",
     )
     power_group = parser.add_mutually_exclusive_group()
     power_group.add_argument("--on", action="store_true", help="Turn bulb ON")
     power_group.add_argument("--off", action="store_true", help="Turn bulb OFF")
     parser.add_argument("--color", default=None, help="Set RGB color in RRGGBB hex")
+    parser.add_argument("--white", default=None, help="Set white mode: warm, cool, or 2700..6500")
     parser.add_argument("--brightness", type=int, default=None, help="Set brightness (0..100)")
     parser.add_argument("--char", default=None, help="Override BLE write characteristic UUID")
     args = parser.parse_args()
 
-    if not any([args.on, args.off, args.color is not None, args.brightness is not None]):
-        parser.error("Specify at least one of --on, --off, --color, or --brightness")
+    if not any(
+        [args.on, args.off, args.color is not None, args.white is not None, args.brightness is not None]
+    ):
+        parser.error("Specify at least one of --on, --off, --color, --white, or --brightness")
 
     reg = load_registry()
     address, _, profile = resolve_target(args.target, registry=reg, char_override=args.char)
@@ -291,6 +373,10 @@ async def _cli() -> None:
     if args.color is not None:
         r, g, b = parse_hex_color(args.color)
         packets.append((f"COLOR({r},{g},{b})", build_color_packet(r, g, b, profile=profile)))
+
+    if args.white is not None:
+        kelvin = parse_white_temp(args.white)
+        packets.append((f"WHITE({kelvin}K)", build_white_packet(kelvin, profile=profile)))
 
     await send_packets(
         args.target,

@@ -6,6 +6,7 @@ import logging
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -27,26 +28,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("scan", help="Show live presence from the running service")
 
-    power_p = sub.add_parser("power", help="Turn a bulb ON or OFF")
-    power_p.add_argument("target", help="Device name, unique model, or MAC address")
+    power_p = sub.add_parser("power", help="Turn a bulb or group ON or OFF")
+    power_p.add_argument("target", help="Device name, group name, unique model, or MAC address")
     power_grp = power_p.add_mutually_exclusive_group(required=True)
-    power_grp.add_argument("--on", action="store_true", help="Turn bulb ON")
-    power_grp.add_argument("--off", action="store_true", help="Turn bulb OFF")
+    power_grp.add_argument("--on", action="store_true", help="Turn target ON")
+    power_grp.add_argument("--off", action="store_true", help="Turn target OFF")
 
-    color_p = sub.add_parser("color", help="Set bulb RGB color and optional brightness")
-    color_p.add_argument("target", help="Device name, unique model, or MAC address")
+    color_p = sub.add_parser("color", help="Set bulb or group RGB color and optional brightness")
+    color_p.add_argument("target", help="Device name, group name, unique model, or MAC address")
     color_p.add_argument("hex_color", help="RGB color in RRGGBB hex")
     color_p.add_argument("--brightness", type=int, default=None, help="Optional brightness (0..100)")
+
+    white_p = sub.add_parser("white", help="Set bulb or group white temperature")
+    white_p.add_argument("target", help="Device name, group name, unique model, or MAC address")
+    white_p.add_argument("temperature", help="Preset (warm or cool) or Kelvin (2700..6500)")
+    white_p.add_argument("--brightness", type=int, default=None, help="Optional brightness (0..100)")
 
     status_p = sub.add_parser("status", help="Show registered devices and presence state")
     status_p.add_argument("--json", action="store_true", help="Output JSON")
 
-    sub.add_parser("registry-check", help="Validate devices.json schema and entries")
+    sub.add_parser("registry-check", help="Validate devices.json schema, devices, and groups")
     return parser
 
 
 def check_registry_file(path: Path | None = None) -> tuple[bool, list[str]]:
-    """Validate devices.json and return (ok, messages)."""
+    """Validate devices.json (devices and groups) and return (ok, messages)."""
     target = path if path is not None else settings.devices_path
     if not target.exists():
         return False, [f"Registry file not found: {target}"]
@@ -76,9 +82,30 @@ def check_registry_file(path: Path | None = None) -> tuple[bool, list[str]]:
         except Exception as exc:
             errors.append(f"Invalid packet_profile for {dev.name} ({dev.mac}): {exc}")
 
+    seen_groups: set[str] = set()
+    for grp in reg.list_groups():
+        lower_grp = grp.name.lower()
+        if not lower_grp:
+            errors.append("Empty group name in groups list")
+        elif lower_grp in seen_groups:
+            errors.append(f"Duplicate group name: {grp.name}")
+        seen_groups.add(lower_grp)
+
+        if not grp.macs:
+            errors.append(f"Group '{grp.name}' has no MAC addresses")
+        for mac in grp.macs:
+            dev = reg.get_by_mac(mac)
+            if dev is None:
+                errors.append(f"Group '{grp.name}' references unknown MAC: {mac}")
+            elif not dev.controllable:
+                errors.append(f"Group '{grp.name}' references scan-only device: {mac}")
+
     if errors:
         return False, errors
-    return True, [f"Registry OK: {len(reg.list_devices())} device(s) in {target}"]
+    return True, [
+        f"Registry OK: {len(reg.list_devices())} device(s), "
+        f"{len(reg.list_groups())} group(s) in {target}"
+    ]
 
 
 def api_request(
@@ -121,6 +148,22 @@ def api_request(
             time.sleep(min(retry_interval, max(0.0, deadline - time.monotonic())))
 
 
+def _match_group_name(target: str) -> str | None:
+    groups = api_request("GET", "/groups")
+    needle = target.strip().lower()
+    for grp in groups or []:
+        if grp["name"].strip().lower() == needle or grp.get("label", "").strip().lower() == needle:
+            return grp["name"]
+    return None
+
+
+def _print_group_results(res: dict[str, Any]) -> int:
+    for item in res.get("results", []):
+        status = "OK" if item["ok"] else f"FAILED ({item['error']})"
+        print(f"{item['mac']} | {item['name']} | {status} | attempts={item['attempts']}")
+    return 0 if res.get("ok") else 1
+
+
 def _print_devices(rows: list[dict[str, Any]], as_json: bool = False) -> None:
     if as_json:
         print(json.dumps(rows, indent=2))
@@ -151,11 +194,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "power":
+            group_name = _match_group_name(args.target)
+            if group_name is not None:
+                encoded = urllib.parse.quote(group_name, safe="")
+                res = api_request("POST", f"/group/{encoded}/power", {"on": bool(args.on)})
+                return _print_group_results(res)
+
             res = api_request("POST", "/power", {"target": args.target, "on": bool(args.on)})
             print(res["detail"])
             return 0
 
         if args.command == "color":
+            group_name = _match_group_name(args.target)
+            if group_name is not None:
+                encoded = urllib.parse.quote(group_name, safe="")
+                res = api_request(
+                    "POST",
+                    f"/group/{encoded}/color",
+                    {"color": args.hex_color, "brightness": args.brightness},
+                )
+                return _print_group_results(res)
+
             res = api_request(
                 "POST",
                 "/color",
@@ -164,6 +223,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "color": args.hex_color,
                     "brightness": args.brightness,
                 },
+            )
+            print(res["detail"])
+            return 0
+
+        if args.command == "white":
+            group_name = _match_group_name(args.target)
+            if group_name is not None:
+                encoded = urllib.parse.quote(group_name, safe="")
+                res = api_request(
+                    "POST",
+                    f"/group/{encoded}/white",
+                    {"temperature": args.temperature, "brightness": args.brightness},
+                )
+                return _print_group_results(res)
+
+            encoded_target = urllib.parse.quote(args.target, safe="")
+            res = api_request(
+                "POST",
+                f"/white/{encoded_target}",
+                {"temperature": args.temperature, "brightness": args.brightness},
             )
             print(res["detail"])
             return 0

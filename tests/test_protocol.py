@@ -5,7 +5,9 @@ from govee_watch.protocol import (
     build_brightness_packet,
     build_color_packet,
     build_power_packet,
+    build_white_packet,
     parse_hex_color,
+    parse_white_temp,
 )
 
 
@@ -57,6 +59,44 @@ class TestProtocol(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             build_color_packet(256, 0, 0)
+
+    def test_white_packet_presets_kelvin_and_profile(self) -> None:
+        self.assertEqual(parse_white_temp("warm"), 2700)
+        self.assertEqual(parse_white_temp("COOL"), 6500)
+        self.assertEqual(parse_white_temp(4600), 4600)
+
+        warm_pkt = build_white_packet("warm")
+        cool_pkt = build_white_packet("cool")
+        self.assertEqual(len(warm_pkt), PACKET_LENGTH)
+        self.assertEqual(len(cool_pkt), PACKET_LENGTH)
+        self.assertEqual(warm_pkt[:9], bytes([0x33, 0x05, 0x02, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0x00]))
+        self.assertEqual(cool_pkt[:9], bytes([0x33, 0x05, 0x02, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0xFF]))
+        self.assertTrue(_xor_valid(warm_pkt))
+        self.assertTrue(_xor_valid(cool_pkt))
+
+        override = build_white_packet(
+            "warm",
+            profile={"white_mode": 0x0D, "white_rgb": [0, 0, 0], "white_flag": 0x02},
+        )
+        self.assertEqual(override[:9], bytes([0x33, 0x05, 0x0D, 0x00, 0x00, 0x00, 0x02, 0xFF, 0x00]))
+        self.assertTrue(_xor_valid(override))
+
+        h6008_cool = build_white_packet(
+            "cool",
+            profile={"white_format": "kelvin16", "white_mode": 13, "white_rgb": [255, 255, 255]},
+        )
+        self.assertEqual(
+            h6008_cool[:11],
+            bytes([0x33, 0x05, 0x0D, 0x00, 0x00, 0x00, 0x19, 0x64, 0xFF, 0xFF, 0xFF]),
+        )
+        self.assertTrue(_xor_valid(h6008_cool))
+
+        with self.assertRaises(ValueError):
+            parse_white_temp(2699)
+        with self.assertRaises(ValueError):
+            parse_white_temp(6501)
+        with self.assertRaises(ValueError):
+            parse_white_temp("daylight")
 
 
 if __name__ == "__main__":

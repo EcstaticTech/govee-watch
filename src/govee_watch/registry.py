@@ -33,17 +33,38 @@ class DeviceRecord:
         )
 
 
+@dataclass(frozen=True)
+class GroupRecord:
+    """Ordered device group metadata from devices.json."""
+
+    name: str
+    macs: tuple[str, ...]
+    label: str = ""
+
+    @property
+    def display_name(self) -> str:
+        return self.label or self.name
+
+
 @dataclass
 class DeviceRegistry:
-    """Read-only in-memory index of registered devices."""
+    """Read-only in-memory index of registered devices and groups."""
 
     devices: list[DeviceRecord] = field(default_factory=list)
+    groups: list[GroupRecord] = field(default_factory=list)
     _by_mac: dict[str, DeviceRecord] = field(init=False, repr=False, default_factory=dict)
     _by_name: dict[str, DeviceRecord] = field(init=False, repr=False, default_factory=dict)
+    _groups_by_name: dict[str, GroupRecord] = field(init=False, repr=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         self._by_mac = {d.mac.upper(): d for d in self.devices}
         self._by_name = {d.name.strip().lower(): d for d in self.devices if d.name.strip()}
+        self._groups_by_name = {}
+        for grp in self.groups:
+            if grp.name.strip():
+                self._groups_by_name[grp.name.strip().lower()] = grp
+            if grp.label.strip():
+                self._groups_by_name[grp.label.strip().lower()] = grp
 
     def get_by_mac(self, mac: str) -> DeviceRecord | None:
         """Look up a device by MAC address (case-insensitive)."""
@@ -52,6 +73,10 @@ class DeviceRegistry:
     def get_by_name(self, name: str) -> DeviceRecord | None:
         """Look up a device by its configured name (case-insensitive)."""
         return self._by_name.get(name.strip().lower())
+
+    def get_group(self, name: str) -> GroupRecord | None:
+        """Look up a device group by name or label (case-insensitive)."""
+        return self._groups_by_name.get(name.strip().lower())
 
     def resolve(self, target: str) -> DeviceRecord | None:
         """Resolve a MAC address, device name, or unique model name."""
@@ -76,6 +101,10 @@ class DeviceRegistry:
     def list_devices(self) -> list[DeviceRecord]:
         """Return all registered devices in file order."""
         return list(self.devices)
+
+    def list_groups(self) -> list[GroupRecord]:
+        """Return all registered groups in file order."""
+        return list(self.groups)
 
 
 def load_registry(path: Path | None = None) -> DeviceRegistry:
@@ -110,4 +139,24 @@ def load_registry(path: Path | None = None) -> DeviceRegistry:
                 away_seconds=int(away_raw) if away_raw is not None else None,
             )
         )
-    return DeviceRegistry(records)
+
+    raw_groups = raw.get("groups", []) if isinstance(raw, dict) else []
+    if not isinstance(raw_groups, list):
+        raise ValueError(f"Invalid groups format in {target_path}: expected a list of groups")
+
+    groups: list[GroupRecord] = []
+    for item in raw_groups:
+        if not isinstance(item, dict):
+            raise ValueError(f"Invalid group entry in {target_path}: expected object")
+        raw_macs = item.get("macs", [])
+        if not isinstance(raw_macs, list):
+            raise ValueError(f"Invalid group macs in {target_path}: expected a list")
+        groups.append(
+            GroupRecord(
+                name=str(item["name"]).strip(),
+                macs=tuple(str(m).strip().upper() for m in raw_macs if str(m).strip()),
+                label=str(item.get("label", "")).strip(),
+            )
+        )
+
+    return DeviceRegistry(records, groups)

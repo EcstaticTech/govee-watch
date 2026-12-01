@@ -20,6 +20,7 @@ class Settings:
     )
     ble_write_char: str = os.getenv("GOVEE_BLE_WRITE_CHAR", DEFAULT_BLE_WRITE_CHAR)
     ble_connect_timeout: float = float(os.getenv("GOVEE_BLE_CONNECT_TIMEOUT", "10.0"))
+    ble_write_drain_seconds: float = float(os.getenv("GOVEE_BLE_WRITE_DRAIN_SECONDS", "0.05"))
     ble_retries: int = int(os.getenv("GOVEE_BLE_RETRIES", "3"))
     ble_retry_backoff: float = float(os.getenv("GOVEE_BLE_RETRY_BACKOFF", "1.0"))
     radio_lock_timeout: float = float(os.getenv("GOVEE_RADIO_LOCK_TIMEOUT", "15.0"))

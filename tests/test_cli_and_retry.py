@@ -110,6 +110,63 @@ class TestCliAndRetry(unittest.TestCase):
             code = main(["power", "A4:C1:38:9D:BB:76", "--off"])
             self.assertEqual(code, 1)
 
+    def test_registry_check_rejects_unknown_group_mac(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "devices.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "devices": [{"mac": "A4:C1:38:9D:BB:76", "name": "Lamp", "model": "H6001"}],
+                        "groups": [{"name": "Ceiling Lights", "macs": ["60:74:F4:6D:16:13"]}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok, messages = check_registry_file(path)
+            self.assertFalse(ok)
+            self.assertTrue(any("unknown MAC" in m for m in messages))
+
+    def test_cli_group_partial_failure_returns_nonzero(self) -> None:
+        def _fake_api(method: str, path: str, payload=None):
+            if method == "GET" and path == "/groups":
+                return [{"name": "Ceiling Lights", "label": "Ceiling Lights", "macs": ["M1", "M2", "M3"]}]
+            if method == "POST" and path == "/group/Ceiling%20Lights/power":
+                return {
+                    "group": "Ceiling Lights",
+                    "ok": False,
+                    "results": [
+                        {"mac": "M1", "name": "C1", "ok": True, "error": None, "attempts": 1},
+                        {"mac": "M2", "name": "C2", "ok": False, "error": "timeout", "attempts": 3},
+                        {"mac": "M3", "name": "C3", "ok": True, "error": None, "attempts": 1},
+                    ],
+                }
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with patch("govee_watch.cli.api_request", side_effect=_fake_api):
+            code = main(["power", "Ceiling Lights", "--off"])
+            self.assertEqual(code, 1)
+
+    def test_cli_white_single_and_group(self) -> None:
+        def _fake_api(method: str, path: str, payload=None):
+            if method == "GET" and path == "/groups":
+                return [{"name": "Ceiling Lights", "label": "Ceiling Lights", "macs": ["M1", "M2"]}]
+            if method == "POST" and path == "/white/H6001%20Lamp":
+                return {"ok": True, "mac": "A4:C1:38:9D:BB:76", "name": "H6001 Lamp", "detail": "ok"}
+            if method == "POST" and path == "/group/Ceiling%20Lights/white":
+                return {
+                    "group": "Ceiling Lights",
+                    "ok": True,
+                    "results": [
+                        {"mac": "M1", "name": "C1", "ok": True, "error": None, "attempts": 1},
+                        {"mac": "M2", "name": "C2", "ok": True, "error": None, "attempts": 1},
+                    ],
+                }
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with patch("govee_watch.cli.api_request", side_effect=_fake_api):
+            self.assertEqual(main(["white", "H6001 Lamp", "warm"]), 0)
+            self.assertEqual(main(["white", "Ceiling Lights", "cool"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

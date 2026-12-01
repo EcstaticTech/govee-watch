@@ -142,6 +142,9 @@ class TestServiceAndApi(unittest.TestCase):
             client = TestClient(app)
 
             self.assertEqual(client.get("/").status_code, 200)
+            self.assertEqual(client.get("/favicon.ico").status_code, 200)
+            self.assertEqual(client.get("/site.webmanifest").status_code, 200)
+            self.assertEqual(client.get("/static/favicon-32x32.png").status_code, 200)
             self.assertEqual(client.get("/health").json()["status"], "ok")
 
             devices = client.get("/devices").json()
@@ -157,8 +160,121 @@ class TestServiceAndApi(unittest.TestCase):
             )
             self.assertEqual(color_res.status_code, 200)
 
+            white_res = client.post(
+                "/white/H6001%20Lamp",
+                json={"temperature": "warm", "brightness": 80},
+            )
+            self.assertEqual(white_res.status_code, 200)
+            self.assertIn("2700K", white_res.json()["detail"])
+
+            bad_white = client.post("/white/H6001%20Lamp", json={"temperature": 2000})
+            self.assertEqual(bad_white.status_code, 400)
+
             blocked = client.post("/power", json={"target": "Unknown H612F", "on": True})
             self.assertEqual(blocked.status_code, 400)
+
+    def test_group_partial_failure_attempts_all_devices(self) -> None:
+        _FakeScanner.instances = []
+
+        class _PartialFailClient:
+            calls: list[str] = []
+
+            def __init__(self, address: str, timeout: float = 10.0) -> None:
+                self.address = address
+                self.is_connected = True
+
+            async def __aenter__(self):
+                type(self).calls.append(self.address)
+                if self.address == "60:74:F4:66:05:4B":
+                    raise TimeoutError("bulb unplugged")
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            async def write_gatt_char(self, char_uuid: str, packet: bytes, response: bool = False) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = DeviceRegistry(
+                devices=[
+                    DeviceRecord(mac="60:74:F4:6D:16:13", name="Ceiling 1", model="H6008"),
+                    DeviceRecord(mac="60:74:F4:66:05:4B", name="Ceiling 2", model="H6008"),
+                    DeviceRecord(mac="60:74:F4:69:08:9B", name="Ceiling 3", model="H6008"),
+                ],
+                groups=[],
+            )
+            from govee_watch.registry import GroupRecord
+
+            reg = DeviceRegistry(
+                devices=reg.devices,
+                groups=[
+                    GroupRecord(
+                        name="Ceiling Lights",
+                        macs=("60:74:F4:6D:16:13", "60:74:F4:66:05:4B", "60:74:F4:69:08:9B"),
+                    )
+                ],
+            )
+            store = PresenceStore(Path(tmp) / "presence.db")
+            svc = GoveeService(
+                registry=reg,
+                store=store,
+                retries=2,
+                backoff=0.0,
+                scanner_factory=_FakeScanner,
+                client_factory=_PartialFailClient,
+            )
+            client = TestClient(create_app(svc))
+
+            groups = client.get("/groups").json()
+            self.assertEqual(len(groups), 1)
+            self.assertEqual(groups[0]["name"], "Ceiling Lights")
+
+            res = client.post("/group/Ceiling%20Lights/power", json={"on": False})
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertFalse(body["ok"])
+            self.assertEqual(len(body["results"]), 3)
+            self.assertTrue(body["results"][0]["ok"])
+            self.assertFalse(body["results"][1]["ok"])
+            self.assertEqual(body["results"][1]["attempts"], 2)
+            self.assertIn("unplugged", body["results"][1]["error"])
+            self.assertTrue(body["results"][2]["ok"])
+
+            white_grp = client.post("/group/Ceiling%20Lights/white", json={"temperature": "cool"})
+            self.assertEqual(white_grp.status_code, 200)
+            white_body = white_grp.json()
+            self.assertFalse(white_body["ok"])
+            self.assertEqual(len(white_body["results"]), 3)
+            self.assertTrue(white_body["results"][0]["ok"])
+            self.assertFalse(white_body["results"][1]["ok"])
+            self.assertTrue(white_body["results"][2]["ok"])
+
+    def test_periodic_retention_timer_prunes_while_running(self) -> None:
+        _FakeScanner.instances = []
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = PresenceStore(Path(tmp) / "presence.db")
+                svc = GoveeService(
+                    registry=DeviceRegistry([]),
+                    store=store,
+                    retention_interval_seconds=0.05,
+                    scanner_factory=_FakeScanner,
+                    client_factory=_FakeClient,
+                )
+                await svc.start()
+                # Insert an old sample *after* startup pruning to prove the timer prunes it
+                old_ts = datetime.now(timezone.utc) - timedelta(days=45)
+                store.record_seen("A4:C1:38:9D:BB:76", -60, seen_at=old_ts)
+                await asyncio.sleep(0.15)
+                await svc.shutdown()
+
+                with store._connect() as conn:
+                    count = conn.execute("SELECT COUNT(*) FROM rssi_samples").fetchone()[0]
+                self.assertEqual(count, 0)
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":
