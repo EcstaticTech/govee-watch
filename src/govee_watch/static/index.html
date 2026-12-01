@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>govee-watch</title>
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>govee-watch</h1>
+      <span class="version-pill" id="app-version">0.5.0</span>
+    </div>
+    <div class="header-meta">
+      <span class="radio-pill" id="radio-state">Radio: idle</span>
+      <span class="count-pill" id="device-count">0 devices</span>
+      <button type="button" class="refresh-btn" id="refresh-btn">Refresh</button>
+    </div>
+  </header>
+
+  <section class="telemetry-bar" id="telemetry-bar" aria-live="polite">
+    <div class="telemetry-main">
+      <span class="telemetry-badge telemetry-idle" id="telemetry-badge">IDLE</span>
+      <span class="telemetry-time" id="telemetry-time">--:--:--</span>
+      <span class="telemetry-summary" id="telemetry-summary">Ready on 127.0.0.1:8765.</span>
+    </div>
+    <ul class="telemetry-errors" id="telemetry-errors" hidden></ul>
+  </section>
+
+  <main class="stack">
+    <details class="section" id="section-groups" data-section="groups" open hidden>
+      <summary class="section-summary">
+        <span>Groups</span>
+        <span class="section-count" id="groups-count">0</span>
+      </summary>
+      <div class="card-list" id="groups-list"></div>
+    </details>
+
+    <details class="section" id="section-lights" data-section="lights" open>
+      <summary class="section-summary">
+        <span>Lights</span>
+        <span class="section-count" id="lights-count">0</span>
+      </summary>
+      <div class="card-list" id="lights-list"></div>
+    </details>
+
+    <details class="section" id="section-sensors" data-section="sensors" hidden>
+      <summary class="section-summary">
+        <span>Sensors</span>
+        <span class="section-count" id="sensors-count">0</span>
+      </summary>
+      <div class="card-list" id="sensors-list"></div>
+    </details>
+  </main>
+
+  <footer class="site-footer">
+    <a href="https://github.com/EcstaticTech/govee-watch" target="_blank" rel="noopener noreferrer">EcstaticTech/govee-watch</a>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
