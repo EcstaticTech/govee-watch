@@ -123,6 +123,7 @@ class TestServiceAndApi(unittest.TestCase):
             reg = DeviceRegistry(
                 [
                     DeviceRecord(mac="A4:C1:38:9D:BB:76", name="H6001 Lamp", model="H6001"),
+                    DeviceRecord(mac="60:74:F4:69:0D:57", name="H6008 Lamp 2", model="H6008"),
                     DeviceRecord(
                         mac="DA:B9:82:46:5E:92",
                         name="Unknown H612F",
@@ -141,14 +142,17 @@ class TestServiceAndApi(unittest.TestCase):
             app = create_app(svc)
             client = TestClient(app)
 
-            self.assertEqual(client.get("/").status_code, 200)
+            dash = client.get("/")
+            self.assertEqual(dash.status_code, 200)
+            self.assertNotIn("d.model === 'H6001'", dash.text)
+            self.assertIn("sendGroupColor", dash.text)
             self.assertEqual(client.get("/favicon.ico").status_code, 200)
             self.assertEqual(client.get("/site.webmanifest").status_code, 200)
             self.assertEqual(client.get("/static/favicon-32x32.png").status_code, 200)
             self.assertEqual(client.get("/health").json()["status"], "ok")
 
             devices = client.get("/devices").json()
-            self.assertEqual(len(devices), 2)
+            self.assertEqual(len(devices), 3)
 
             power_res = client.post("/power", json={"target": "H6001 Lamp", "on": True})
             self.assertEqual(power_res.status_code, 200)
@@ -159,6 +163,12 @@ class TestServiceAndApi(unittest.TestCase):
                 json={"target": "H6001 Lamp", "color": "FF8000", "brightness": 75},
             )
             self.assertEqual(color_res.status_code, 200)
+
+            h6008_color = client.post(
+                "/color",
+                json={"target": "H6008 Lamp 2", "color": "00FF88", "brightness": 50},
+            )
+            self.assertEqual(h6008_color.status_code, 200)
 
             white_res = client.post(
                 "/white/H6001%20Lamp",

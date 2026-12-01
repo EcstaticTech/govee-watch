@@ -147,10 +147,24 @@ async function loadAll() {
       const coolBtn = document.createElement('button');
       coolBtn.textContent = 'Cool';
       coolBtn.onclick = () => sendGroupWhite(g.name, 'cool');
+      const gPicker = document.createElement('input');
+      gPicker.type = 'color';
+      gPicker.value = '#ff8000';
+      const gBright = document.createElement('input');
+      gBright.type = 'range';
+      gBright.min = 0;
+      gBright.max = 100;
+      gBright.value = 100;
+      const gApply = document.createElement('button');
+      gApply.textContent = 'Apply';
+      gApply.onclick = () => sendGroupColor(g.name, gPicker.value.slice(1), Number(gBright.value));
       ctrl.appendChild(onBtn);
       ctrl.appendChild(offBtn);
       ctrl.appendChild(warmBtn);
       ctrl.appendChild(coolBtn);
+      ctrl.appendChild(gPicker);
+      ctrl.appendChild(gBright);
+      ctrl.appendChild(gApply);
       card.appendChild(ctrl);
       grpRoot.appendChild(card);
     }
@@ -199,22 +213,20 @@ async function loadAll() {
       ctrl.appendChild(coolBtn);
       ctrl.appendChild(kelvin);
       ctrl.appendChild(whiteBtn);
-      if (d.model === 'H6001') {
-        const picker = document.createElement('input');
-        picker.type = 'color';
-        picker.value = '#ff8000';
-        const bright = document.createElement('input');
-        bright.type = 'range';
-        bright.min = 0;
-        bright.max = 100;
-        bright.value = 100;
-        const applyBtn = document.createElement('button');
-        applyBtn.textContent = 'Apply';
-        applyBtn.onclick = () => sendColor(d.mac, picker.value.slice(1), Number(bright.value));
-        ctrl.appendChild(picker);
-        ctrl.appendChild(bright);
-        ctrl.appendChild(applyBtn);
-      }
+      const picker = document.createElement('input');
+      picker.type = 'color';
+      picker.value = '#ff8000';
+      const bright = document.createElement('input');
+      bright.type = 'range';
+      bright.min = 0;
+      bright.max = 100;
+      bright.value = 100;
+      const applyBtn = document.createElement('button');
+      applyBtn.textContent = 'Apply';
+      applyBtn.onclick = () => sendColor(d.mac, picker.value.slice(1), Number(bright.value));
+      ctrl.appendChild(picker);
+      ctrl.appendChild(bright);
+      ctrl.appendChild(applyBtn);
     } else {
       ctrl.innerHTML = '<span class="meta">scan-only</span>';
     }
@@ -268,6 +280,20 @@ async function sendGroupWhite(name, temperature) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ temperature })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    document.getElementById('msg').textContent = data.detail || 'Group error';
+    return;
+  }
+  const okCount = data.results.filter(r => r.ok).length;
+  document.getElementById('msg').textContent = `${data.group}: ${okCount}/${data.results.length} succeeded`;
+}
+async function sendGroupColor(name, color, brightness) {
+  const res = await fetch('/group/' + encodeURIComponent(name) + '/color', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ color, brightness })
   });
   const data = await res.json();
   if (!res.ok) {
